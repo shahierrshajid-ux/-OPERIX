@@ -313,9 +313,8 @@ elif page == 'Analytics & Reports':
         with col: st.download_button(label,data.to_csv(index=False).encode('utf-8'),fname,'text/csv',use_container_width=True)
 
 elif page == 'AI Assistant':
-    heading('OPERIX AI assistant','Ask questions about your business data and get practical, data-grounded recommendations.')
-    st.info('AI uses the business summary below. Configure an OpenAI API key in Streamlit Secrets for deployed use. Do not paste confidential customer details into prompts.')
-    # Only aggregate metrics are sent to the AI provider; names, emails, phone numbers and free-text notes are excluded.
+    heading('OPERIX AI assistant','Multi-provider AI with automatic fallback across configured providers.')
+    st.info('OPERIX sends an aggregate business summary to the first configured provider. If a provider is unavailable or rate-limited, it tries the next configured provider. Customer names, emails, phone numbers and free-text notes are excluded.')
     sales_ai=rows('SELECT sale_date,amount,status,product FROM sales')
     tasks_ai=rows('SELECT status,priority,due_date FROM tasks')
     clients_ai=rows('SELECT status,priority,next_followup FROM clients')
@@ -340,51 +339,98 @@ elif page == 'AI Assistant':
     }
     with st.expander('Business data available to AI'):
         st.json(summary)
-    api_key=st.session_state.get('operix_ai_key','')
-    if not api_key:
-        try: api_key=st.secrets.get('OPENAI_API_KEY','')
-        except Exception: api_key=os.getenv('OPENAI_API_KEY','')
-    model=os.getenv('OPENAI_MODEL','gpt-4o-mini')
-    try:
-        if not api_key:
-            st.warning('AI is not connected yet. For Streamlit Cloud: open your app → Settings → Secrets, then add OPENAI_API_KEY = "your-key". For local use, set the OPENAI_API_KEY environment variable and restart the app.')
-            with st.expander('Connect AI for this session'):
-                entered=st.text_input('OpenAI API key',type='password',help='Used only for this browser session; it is not saved in the OPERIX database.')
-                if st.button('Connect AI'):
-                    if entered.strip(): st.session_state['operix_ai_key']=entered.strip(); st.rerun()
-        else:
-            st.success(f'AI connection configured · model: {model}')
-            if st.button('Disconnect session key'):
-                st.session_state.pop('operix_ai_key',None); st.rerun()
-    except Exception as exc:
-        st.warning(f'AI configuration issue: {exc}')
+
+    # Secrets are configured in Streamlit Cloud -> App settings -> Secrets.
+    # Never store provider keys in the database or source code.
+    def read_secret(name, default=''):
+        try:
+            value=st.secrets.get(name, '')
+        except Exception:
+            value=''
+        return value or os.getenv(name, default)
+
+    provider_config=[
+        {'name':'Google Gemini','key':read_secret('GEMINI_API_KEY'),'model':read_secret('GEMINI_MODEL','gemini-2.5-flash'),'kind':'gemini'},
+        {'name':'Groq','key':read_secret('GROQ_API_KEY'),'model':read_secret('GROQ_MODEL','llama-3.3-70b-versatile'),'kind':'openai','base_url':'https://api.groq.com/openai/v1'},
+        {'name':'OpenRouter','key':read_secret('OPENROUTER_API_KEY'),'model':read_secret('OPENROUTER_MODEL','meta-llama/llama-3.3-70b-instruct:free'),'kind':'openai','base_url':'https://openrouter.ai/api/v1'},
+    ]
+    configured=[p for p in provider_config if p['key']]
+    if configured:
+        st.success('Configured providers: '+', '.join(p['name'] for p in configured))
+        st.caption('Fallback order: Gemini → Groq → OpenRouter. Providers without keys are skipped.')
+    else:
+        st.warning('No AI provider is configured. Add one or more provider keys in Streamlit Cloud → App settings → Secrets. Free-tier availability, model access and rate limits depend on each provider.')
 
     if 'operix_chat' not in st.session_state: st.session_state['operix_chat']=[]
     for msg in st.session_state['operix_chat']:
         with st.chat_message(msg['role']): st.markdown(msg['content'])
+
+    def call_ai_provider(provider, messages):
+        import requests
+        system_text=messages[0]['content']
+        history=messages[1:]
+        if provider['kind']=='gemini':
+            contents=[]
+            for item in history:
+                role='model' if item['role']=='assistant' else 'user'
+                contents.append({'role':role,'parts':[{'text':item['content']}]})
+            payload={'systemInstruction':{'parts':[{'text':system_text}]},'contents':contents,'generationConfig':{'temperature':0.25,'maxOutputTokens':900}}
+            url=f"https://generativelanguage.googleapis.com/v1beta/models/{provider['model']}:generateContent?key={provider['key']}"
+            response=requests.post(url,json=payload,timeout=45)
+            response.raise_for_status()
+            body=response.json()
+            candidates=body.get('candidates') or []
+            if not candidates:
+                raise RuntimeError('Gemini returned no candidate response.')
+            parts=candidates[0].get('content',{}).get('parts',[])
+            answer=''.join(part.get('text','') for part in parts).strip()
+            if not answer: raise RuntimeError('Gemini returned an empty response.')
+            return answer
+        headers={'Authorization':f"Bearer {provider['key']}",'Content-Type':'application/json'}
+        if provider['name']=='OpenRouter':
+            headers['HTTP-Referer']='https://operix.app'
+            headers['X-Title']='OPERIX Business OS'
+        payload={'model':provider['model'],'messages':messages,'temperature':0.25,'max_tokens':900}
+        response=requests.post(provider['base_url']+'/chat/completions',headers=headers,json=payload,timeout=45)
+        response.raise_for_status()
+        body=response.json()
+        answer=body['choices'][0]['message']['content']
+        if isinstance(answer,list): answer=''.join(x.get('text','') for x in answer if isinstance(x,dict))
+        if not answer: raise RuntimeError('Provider returned an empty response.')
+        return answer
+
     question=st.chat_input('Ask: Why did revenue change? What should we prioritise this week?')
     if question:
         st.session_state['operix_chat'].append({'role':'user','content':question})
         with st.chat_message('user'): st.markdown(question)
-        if not api_key:
-            answer='AI is not connected yet. Add OPENAI_API_KEY in Streamlit Cloud → App settings → Secrets, or connect a key for this session above. Your question has not been sent anywhere.'
+        if not configured:
+            answer='AI is not connected. Configure at least one provider key in Streamlit Secrets. Your question has not been sent anywhere.'
+            provider_used='None'
         else:
-            try:
-                from openai import OpenAI
-                client=OpenAI(api_key=api_key)
-                system=('You are OPERIX, a careful business operations analyst. Use only the supplied aggregate business summary. '
-                        'Never invent missing data. State when there is insufficient history. Give concise, practical recommendations. '
-                        'Do not claim to have changed records or performed actions. Currency is supplied in the summary. '
-                        'Avoid legal, tax, investment or employment decisions; suggest qualified human review for high-stakes matters. '
-                        'Do not ask for or reveal personal customer or employee data.')
-                messages=[{'role':'system','content':system+'\nBusiness summary (aggregate only): '+json.dumps(summary,default=str)}]
-                messages += [{'role':m['role'],'content':m['content']} for m in st.session_state['operix_chat'][-10:]]
-                response=client.chat.completions.create(model=model,messages=messages,temperature=0.25,max_tokens=700)
-                answer=response.choices[0].message.content or 'The AI returned an empty response.'
-            except Exception as exc:
-                answer=f'AI request failed: {exc}. Check the API key, model setting and network connection.'
+            system=('You are OPERIX, a careful business operations analyst. Use only the supplied aggregate business summary. '
+                    'Never invent missing data. State when there is insufficient history. Give concise, practical recommendations. '
+                    'Do not claim to have changed records or performed actions. Currency is supplied in the summary. '
+                    'Avoid legal, tax, investment or employment decisions; suggest qualified human review for high-stakes matters. '
+                    'Do not ask for or reveal personal customer or employee data. The user may be a student; keep explanations clear and age-appropriate.')
+            messages=[{'role':'system','content':system+'\nBusiness summary (aggregate only): '+json.dumps(summary,default=str)}]
+            messages += [{'role':m['role'],'content':m['content']} for m in st.session_state['operix_chat'][-10:]]
+            answer='All configured AI providers failed. Check keys, model access, internet connectivity and free-tier limits.'
+            provider_used='None'
+            failures=[]
+            for provider in configured:
+                try:
+                    answer=call_ai_provider(provider,messages)
+                    provider_used=provider['name']
+                    break
+                except Exception as exc:
+                    # Do not print secrets or request URLs, which may contain provider credentials.
+                    failures.append(f"{provider['name']}: {type(exc).__name__}")
+            if provider_used=='None':
+                answer += '\n\nProvider diagnostics: '+ '; '.join(failures)
         st.session_state['operix_chat'].append({'role':'assistant','content':answer})
-        with st.chat_message('assistant'): st.markdown(answer)
+        with st.chat_message('assistant'):
+            st.markdown(answer)
+            if provider_used!='None': st.caption(f'Answered by {provider_used}')
     if st.button('Clear AI conversation'):
         st.session_state['operix_chat']=[]; st.rerun()
 

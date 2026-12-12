@@ -1,32 +1,31 @@
-# OPERIX — Business Operating System
+# OPERIX — Multi-provider AI configuration
+
+OPERIX can use multiple AI providers with automatic fallback. It tries Google Gemini first, then Groq, then OpenRouter. Providers without configured keys are skipped. If a request fails (for example, a rate limit or temporary outage), OPERIX tries the next configured provider.
+
+## Streamlit Community Cloud secrets
+
+In your app, open **Settings → Secrets** and add one or more of the following. Do not commit API keys to GitHub or paste them into chat.
+
+```toml
+GEMINI_API_KEY = "your-gemini-key"
+GEMINI_MODEL = "gemini-2.5-flash"
+
+GROQ_API_KEY = "your-groq-key"
+GROQ_MODEL = "llama-3.3-70b-versatile"
+
+OPENROUTER_API_KEY = "your-openrouter-key"
+OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
+```
+
+Only configure providers you have access to. Model availability, free quotas, rate limits and terms can change by provider and account. A free model or tier is not guaranteed to remain available.
+
+## Privacy
+
+The AI assistant sends an aggregate operational summary (such as totals and status counts) plus the user's chat messages. It deliberately excludes customer names, email addresses, phone numbers and free-text notes from the business summary. Do not enter confidential or personally identifying information in AI prompts. Review each provider's data handling terms before enabling it for real company data.
 
 ## Run locally
 
-```powershell
+```bash
 python -m pip install -r requirements.txt
 python -m streamlit run operix.py
 ```
-
-## Analytics
-The Analytics & Reports area includes interactive Plotly charts for monthly revenue, product revenue, sales pipeline, top clients, task status, team completion rates, client portfolio and client priority. Charts are based on recorded workspace data; empty charts appear until relevant records are added.
-
-## AI assistant
-OPERIX includes an AI chat assistant powered by the OpenAI API. It sends aggregate business metrics only; it excludes client names, email addresses, phone numbers and free-text notes. Configure `OPENAI_API_KEY` as an environment variable locally or as a Streamlit Community Cloud secret. Optional model override: `OPENAI_MODEL` (defaults to `gpt-4o-mini`).
-
-For Streamlit Community Cloud, add to App settings → Secrets:
-
-```toml
-OPENAI_API_KEY = "your-api-key"
-OPENAI_MODEL = "gpt-4o-mini"
-```
-
-Never commit API keys to GitHub. The AI assistant is disabled until a key is configured. API usage may incur charges under the API provider's terms.
-
-## Included modules
-- Business overview, employee directory, clients, sales and tasks
-- Interactive analytics and CSV exports
-- AI assistant for aggregate business analysis
-- Notifications and workspace settings
-
-## Deployment and data safety
-This is a single-workspace app. Before using it for real company data or exposing it publicly, add authentication, access controls, tenant isolation and a managed persistent database with backups. SQLite on ephemeral cloud hosting may not reliably retain records across restarts or redeployments.
